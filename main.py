@@ -1,54 +1,55 @@
 from flask import Flask, request, send_file
 import google.generativeai as genai
-from openai import OpenAI
 import os
 from gtts import gTTS
+import time
 
 app = Flask(__name__)
 
-# CONFIGURACIÓN DE APIS (Se configuran automáticamente desde Render)
+# CONFIGURACIÓN DE GEMINI (Se configura automáticamente desde Render)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "TU_GEMINI_KEY_AQUÍ")
 genai.configure(api_key=GEMINI_API_KEY)
-gemini_model = genai.GenerativeModel('gemini-2.5-flash')
-
-# Si tienes API key de OpenAI ponla aquí, si no, usamos el motor por defecto
-openai_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", "TU_OPENAI_KEY_AQUÍ"))
 
 @app.route('/process_audio', methods=['POST'])
 def process_audio():
     if 'audio' not in request.files:
         return "No se recibió ningún archivo de audio", 400
     
-    # 1. Guardar el audio que mandó el ESP32
-    audio_file = request.files['audio']
+    # 1. Guardar el audio del ESP32 de forma local temporal
     audio_path = "input.wav"
-    audio_file.save(audio_path)
+    request.files['audio'].save(audio_path)
     
-    print("Audio recibido. Transcribiendo con Whisper API...")
+    print("Audio recibido. Subiendo audio directamente a Google Gemini...")
     
-    # 2. Convertir Voz a Texto de forma ultra ligera
     try:
-        with open(audio_path, "rb") as f:
-            transcription = openai_client.audio.transcriptions.create(
-                model="whisper-1", 
-                file=f,
-                language="es"
-            )
-        pregunta_texto = transcription.text
-    except Exception as e:
-        print(f"Error en Whisper: {e}")
-        pregunta_texto = "No pude procesar el audio local."
+        # 2. Subir el archivo de audio a la API de Gemini
+        audio_file = genai.upload_file(path=audio_path)
+        
+        # Esperar un momento breve a que Google procese el audio
+        while audio_file.state.name == "PROCESSING":
+            time.sleep(0.5)
+            audio_file = genai.get_file(audio_file.name)
 
-    print(f"Pregunta del usuario: {pregunta_texto}")
-    
-    # 3. Enviar la pregunta a Gemini
-    print("Consultando a Gemini...")
-    prompt = f"Responde de forma muy breve y amigable (máximo 2 frases) a lo siguiente: {pregunta_texto}"
-    response = gemini_model.generate_content(prompt)
-    respuesta_texto = response.text
-    print(f"Respuesta de Gemini: {respuesta_texto}")
-    
-    # 4. Convertir la respuesta de Texto a Voz (Audio MP3)
+        # 3. Pedirle a Gemini que escuche el audio y responda
+        print("Gemini está escuchando tu pregunta...")
+        model = genai.GenerativeModel(model_name="gemini-2.5-flash")
+        
+        response = model.generate_content([
+            audio_file,
+            "Escucha el audio adjunto. Es una pregunta de un usuario hacia ti. Responde a lo que te pregunta de forma muy breve, amigable y concisa, en un máximo de dos frases."
+        ])
+        
+        respuesta_texto = response.text
+        print(f"Respuesta de Gemini: {respuesta_texto}")
+        
+        # Limpiar el archivo de los servidores de Google
+        genai.delete_file(audio_file.name)
+
+    except Exception as e:
+        print(f"Error al procesar con Gemini: {e}")
+        respuesta_texto = "Disculpa, tuve un problema al escuchar tu audio."
+
+    # 4. Convertir Respuesta de Texto a Voz (Audio MP3)
     print("Generando archivo de voz...")
     output_path = "output.mp3"
     tts = gTTS(text=respuesta_texto, lang='es', slow=False)
