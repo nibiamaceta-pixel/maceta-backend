@@ -1,6 +1,5 @@
-setuptools
 Flask==3.0.2
 google-generativeai==0.4.1
-openai-whisper==20231117
+openai==1.12.0
 gTTS==2.5.1
 gunicorn==21.2.0
