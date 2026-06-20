@@ -1,19 +1,18 @@
 from flask import Flask, request, send_file
 import google.generativeai as genai
-import whisper
+from openai import OpenAI
 import os
 from gtts import gTTS
 
 app = Flask(__name__)
 
-# CONFIGURACIÓN DE GEMINI
-GEMINI_API_KEY = "TU_GEMINI_API_KEY_AQUÍ"
+# CONFIGURACIÓN DE APIS (Se configuran automáticamente desde Render)
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "TU_GEMINI_KEY_AQUÍ")
 genai.configure(api_key=GEMINI_API_KEY)
 gemini_model = genai.GenerativeModel('gemini-2.5-flash')
 
-# Cargamos el modelo de Whisper para traducir voz a texto
-print("Cargando modelo Whisper...")
-whisper_model = whisper.load_model("base") 
+# Si tienes API key de OpenAI ponla aquí, si no, usamos el motor por defecto
+openai_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", "TU_OPENAI_KEY_AQUÍ"))
 
 @app.route('/process_audio', methods=['POST'])
 def process_audio():
@@ -25,16 +24,23 @@ def process_audio():
     audio_path = "input.wav"
     audio_file.save(audio_path)
     
-    print("Audio recibido. Transcribiendo...")
+    print("Audio recibido. Transcribiendo con Whisper API...")
     
-    # 2. Convertir Voz a Texto con Whisper
-    result = whisper_model.transcribe(audio_path, language="es")
-    pregunta_texto = result["text"]
+    # 2. Convertir Voz a Texto de forma ultra ligera
+    try:
+        with open(audio_path, "rb") as f:
+            transcription = openai_client.audio.transcriptions.create(
+                model="whisper-1", 
+                file=f,
+                language="es"
+            )
+        pregunta_texto = transcription.text
+    except Exception as e:
+        print(f"Error en Whisper: {e}")
+        pregunta_texto = "No pude procesar el audio local."
+
     print(f"Pregunta del usuario: {pregunta_texto}")
     
-    if not pregunta_texto.strip():
-        pregunta_texto = "No entendí la pregunta."
-
     # 3. Enviar la pregunta a Gemini
     print("Consultando a Gemini...")
     prompt = f"Responde de forma muy breve y amigable (máximo 2 frases) a lo siguiente: {pregunta_texto}"
@@ -50,14 +56,12 @@ def process_audio():
     
     return "OK", 200
 
-# Ruta especial para que el ESP32 pueda descargar el audio de respuesta
 @app.route('/output.mp3', methods=['GET'])
 def get_audio():
     if os.path.exists("output.mp3"):
         return send_file("output.mp3", mimetype="audio/mp3")
     return "No hay audio disponible", 404
 
-# Configuración para que funcione en la nube (Render)
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     app.run(host='0.0.0.0', port=port)
